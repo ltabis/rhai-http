@@ -31,6 +31,8 @@ struct Parameters {
     body: rhai::Dynamic,
     #[serde(default)]
     output: Output,
+    #[serde(default)]
+    timeout: Option<u64>,
 }
 
 #[export_module]
@@ -121,12 +123,13 @@ pub mod api {
             headers,
             body,
             output,
+            timeout,
         } = rhai::serde::from_dynamic::<Parameters>(&parameters.into())?;
 
         let method = reqwest::Method::from_str(&method)
             .map_err::<Box<rhai::EvalAltResult>, _>(|error| error.to_string().into())?;
 
-        client
+        let mut request = client
             .request(method, url)
             .headers(
                 headers
@@ -155,7 +158,13 @@ pub mod api {
                     .collect::<Result<reqwest::header::HeaderMap, Box<EvalAltResult>>>()?,
             )
             // FIXME: string or blob.
-            .body(body.to_string())
+            .body(body.to_string());
+
+        if let Some(timeout) = timeout {
+            request = request.timeout(std::time::Duration::from_millis(timeout));
+        }
+
+        request
             .send()
             .and_then(|response| match output {
                 Output::Text => response.text().map(rhai::Dynamic::from),
@@ -364,6 +373,31 @@ let client = http::client();
 client.request(#{
     "method": "GET",
     "url": "http://this-host-does-not-exist.invalid",
+})
+"#,
+            )
+            .err()
+            .unwrap();
+
+        assert!(matches!(
+            *error,
+            rhai::EvalAltResult::ErrorRuntime(_, position) if position == rhai::Position::new(4, 8)
+        ));
+    }
+
+    #[test]
+    fn test_request_send_timeout() {
+        let engine = setup_engine();
+
+        let error = engine
+            .eval::<()>(
+                r#"
+let client = http::client();
+
+client.request(#{
+    "method": "GET",
+    "url": "http://httpbin.org/delay/3",
+    "timeout": 1000
 })
 "#,
             )
